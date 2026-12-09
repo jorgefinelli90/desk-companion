@@ -111,6 +111,9 @@ struct Msg {
   String from, text;
   uint32_t at;
   bool read;
+  std::vector<uint8_t> img;   // dibujo 128x64 (formato XBM, 1024 bytes); vacio = mensaje de texto
+  uint32_t showSec = 0;       // dibujos: segundos en pantalla (0 = hasta que la toquen)
+  bool drawing = false;
 };
 std::vector<Msg> msgs;
 uint32_t nextMsgId = 1;
@@ -364,16 +367,25 @@ void startIntro() {
   setMode(MODE_MSG_INTRO);
 }
 
-uint32_t addMessage(const String& from, const String& text) {
+uint32_t addMessage(const String& from, const String& text,
+                    std::vector<uint8_t>* img = nullptr, uint32_t showSec = 0) {
   Msg m{nextMsgId++, from, text, millis(), false};
-  msgs.push_back(m);
+  if (img) { m.img.swap(*img); m.showSec = showSec; m.drawing = true; }
+  uint32_t id = m.id;
+  msgs.push_back(std::move(m));
   while (msgs.size() > MSG_HISTORY) msgs.erase(msgs.begin());
   bool quiet = isNightTime() && !nightMsgs && since(wakeUntil, millis()) > 0;
   if (!quiet && mode != MODE_MSG && mode != MODE_MSG_INTRO) startIntro();   // de noche espera a la manana
-  return m.id;
+  return id;
 }
 
 void prepareMessage(const Msg& m) {
+  if (m.img.size()) {                  // dibujo: pantalla completa el tiempo elegido
+    msgLines.clear();
+    msgShownAt = millis();
+    msgDuration = m.showSec ? m.showSec * 1000UL : UINT32_MAX;
+    return;
+  }
   // primero intenta letra grande; si no entra en 3 lineas, letra chica + scroll
   u8g2.setFont(u8g2_font_helvB10_tf);
   wrapText(m.text, 122, msgLines);
@@ -402,7 +414,11 @@ void openNextMessage() {
 
 void dismissMessage() {
   int i = findMsg(currentMsgId);
-  if (i >= 0) { msgs[i].read = true; msgs[i].text = ""; }   // privacidad: no queda guardado
+  if (i >= 0) {                        // privacidad: no queda guardado
+    msgs[i].read = true;
+    msgs[i].text = "";
+    std::vector<uint8_t>().swap(msgs[i].img);
+  }
   if (firstUnread() >= 0) startIntro();   // hay otro: flash y lo muestra
   else { setMode(MODE_FACE); react(); }   // contento de haberlo leido
 }
@@ -446,7 +462,7 @@ void drawMsgIntro(uint32_t now) {
   }
   int i = firstUnread();
   u8g2.setFont(u8g2_font_6x10_tf);
-  drawCentered("Mensaje de", 48);
+  drawCentered(i >= 0 && msgs[i].img.size() ? "Dibujo de" : "Mensaje de", 48);
   u8g2.setFont(u8g2_font_helvB08_tf);
   if (i >= 0) drawCentered(msgs[i].from, 61);
   if (e > MSG_INTRO_MS) openNextMessage();
@@ -458,6 +474,13 @@ void drawMessage(uint32_t now) {
   uint32_t shown = since(msgShownAt, now);
   if (shown > msgDuration) { dismissMessage(); return; }   // vuelve a las caras
   const Msg& m = msgs[i];
+  if (m.img.size() == 1024) {
+    u8g2.drawXBM(0, 0, 128, 64, m.img.data());
+    if (unreadCount() > 1 && (now / 500) % 2) {           // hay mas mensajes esperando
+      u8g2.setDrawColor(2); u8g2.drawBox(122, 0, 6, 6); u8g2.setDrawColor(1);
+    }
+    return;
+  }
 
   // cabecera invertida
   u8g2.drawBox(0, 0, 128, 12);
@@ -897,7 +920,8 @@ void handleState() {
   uint32_t now = millis();
   for (size_t i = 0; i < msgs.size(); i++) {
     if (i) j += ',';
-    j += "{\"id\":" + String(msgs[i].id) + ",\"from\":\"" + jsonEsc(msgs[i].from) + "\",\"read\":" + (msgs[i].read ? "true" : "false") +
+    j += "{\"id\":" + String(msgs[i].id) + ",\"from\":\"" + jsonEsc(msgs[i].from) + "\",\"draw\":" +
+         (msgs[i].drawing ? "true" : "false") + ",\"read\":" + (msgs[i].read ? "true" : "false") +
          ",\"ago\":" + String((now - msgs[i].at) / 1000) + "}";
   }
   j += "]}";
@@ -931,6 +955,45 @@ void handleMsg() {
   int e = exprIndexById(server.arg("expr").c_str());
   if (e >= 0) { savedExpr = e; prefs.putUChar("expr", e); }
   uint32_t id = addMessage(from, text);
+  sendJson("{\"ok\":true,\"id\":" + String(id) + "}");
+}
+
+// base64 -> bytes (sin espacios). Devuelve false si hay caracteres invalidos.
+static bool b64decode(const String& in, std::vector<uint8_t>& out) {
+  out.clear();
+  out.reserve(in.length() * 3 / 4);
+  uint32_t acc = 0;
+  int bits = 0;
+  for (size_t i = 0; i < in.length(); i++) {
+    char c = in[i];
+    int v;
+    if (c >= 'A' && c <= 'Z') v = c - 'A';
+    else if (c >= 'a' && c <= 'z') v = c - 'a' + 26;
+    else if (c >= '0' && c <= '9') v = c - '0' + 52;
+    else if (c == '+' || c == '-') v = 62;
+    else if (c == '/' || c == '_') v = 63;
+    else if (c == '=') break;
+    else return false;
+    acc = (acc << 6) | v;
+    bits += 6;
+    if (bits >= 8) { bits -= 8; out.push_back((acc >> bits) & 0xFF); }
+  }
+  return true;
+}
+
+void handleDraw() {
+  std::vector<uint8_t> img;
+  if (!b64decode(server.arg("img"), img) || img.size() != 1024) {
+    sendJson("{\"ok\":false,\"error\":\"dibujo invalido\"}", 400);
+    return;
+  }
+  String from = sanitize(server.arg("from"), FROM_MAX_LEN);
+  from.replace("\n", " ");
+  if (!from.length()) from = "Anónimo";
+  long sec = server.arg("dur").toInt();
+  if (sec < 0) sec = 0;
+  if (sec > 3600) sec = 3600;
+  uint32_t id = addMessage(from, "", &img, (uint32_t)sec);
   sendJson("{\"ok\":true,\"id\":" + String(id) + "}");
 }
 
@@ -1170,6 +1233,7 @@ void setupServer() {
   server.on("/api/buddy", HTTP_ANY, handleBuddyTest);
   server.on("/api/weather", HTTP_ANY, handleWeatherTest);
   server.on("/api/msg", HTTP_ANY, handleMsg);
+  server.on("/api/draw", HTTP_POST, handleDraw);
   server.on("/api/settings", HTTP_POST, handleSettings);
   server.on("/api/scan", HTTP_GET, handleScan);
   server.on("/api/wifi", HTTP_POST, handleWifi);
@@ -1238,7 +1302,7 @@ void setup() {
 }
 
 void nightTick(uint32_t now) {
-  bool showingMsg = mode == MODE_MSG || mode == MODE_MSG_INTRO;
+  bool showingMsg = mode == MODE_MSG_INTRO || (mode == MODE_MSG && msgDuration != UINT32_MAX);
   bool off = isNightTime() && !showingMsg && since(wakeUntil, now) > 0;
   if (off == screenOff) return;
   screenOff = off;

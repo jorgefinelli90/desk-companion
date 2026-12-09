@@ -65,6 +65,8 @@ El nivel del sensor en reposo se detecta solo al arrancar, así que anda tanto c
 
 **Cuando llega un mensaje:** durante 3 s la pantalla destella en blanco y muestra el sobre con "Mensaje de X", a brillo máximo. Después aparece el texto. Si es largo, se desplaza solo hacia abajo hasta el final, hace una pausa y vuelve a empezar. Queda 15 s (o más si hace falta para leerlo entero) y vuelve a las caras. Tocando el sensor se cierra antes.
 
+**Dibujos:** en la web, *🎨 Enviar dibujo* abre un paint del tamaño exacto de la pantalla (128×64). Tiene lápiz, goma y texto, tres grosores (S/M/L), deshacer, invertir y borrar todo, y figuras listas para tocar y poner: corazón, estrella, carita, sol, luna, flor, nota musical, rayo y nube. Elegís cuánto tiempo se muestra (de 10 segundos a 1 hora, o *hasta que la toque*). Llega con la misma animación que los mensajes, el sensor táctil lo cierra antes, y una vez visto se borra de la memoria. En el historial aparece como "🎨 Dibujo de …".
+
 **Reloj (opcional):** en la web, sección *Extras*, se activa *Mostrar el reloj*. Aparece cada 30 s durante 5 s; los dos valores se pueden cambiar.
 
 **Clima (opcional):** en *Extras → 🌦 Mostrar el clima* aparece cada X segundos una pantalla con un ícono animado (sol, luna, nubes, lluvia, tormenta, nieve, niebla), la temperatura, la mínima y la máxima, y la probabilidad de lluvia. La ciudad se busca desde la web (por defecto Buenos Aires). Los datos son de [Open-Meteo](https://open-meteo.com), que no pide cuenta, y se actualizan cada 20 minutos.
@@ -90,6 +92,7 @@ curl "http://deskbuddy.local/api/msg?from=Bot&text=Deploy%20OK&expr=excited"
 curl "http://deskbuddy.local/api/expr?id=sleepy"   # deja la cara fija
 curl "http://deskbuddy.local/api/auto?on=1"        # vuelve al modo por hora
 curl "http://deskbuddy.local/api/state"
+# dibujo: POST /api/draw con from, dur (segundos, 0 = hasta que lo toquen) e img (1024 bytes XBM en base64)
 ```
 
 IDs de expresiones: `neutral happy joy love sad cry angry surprised scared sleepy sleeping wink confused suspicious thinking dizzy excited starstruck bored cool shy mischief dead rainy cold hot`
